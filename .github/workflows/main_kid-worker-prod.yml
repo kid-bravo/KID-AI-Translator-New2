@@ -63,4 +63,4 @@ jobs:
         with:
           app-name: 'KID-WORKER-PROD'
           slot-name: 'Production'
-          publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_A7C6230B2814462BABD6A8EC55A201BD }}
+          publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_350604A0A07F412AACC25C8A3DF171AC }}
