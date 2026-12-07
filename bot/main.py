@@ -973,8 +973,8 @@ class SBCSBot(TeamsActivityHandler):
         ch  = (act.channel_id or "unknown")
         cid = getattr(act.conversation, "id", "") or "unknown"
         aid = act.id or f"noid-{int(time.time()*1000)}"
-        if not await self._gate.first_time(ch, cid, aid):
-            return
+#        if not await self._gate.first_time(ch, cid, aid):
+#            return
 
         # Handle action submit
         if act.type == ActivityTypes.message and isinstance(act.value, dict):
@@ -994,15 +994,8 @@ class SBCSBot(TeamsActivityHandler):
                 await _safe_send(turn_context, f"✅ Target language set to **{LANG_MAP.get(tgt, tgt)} ({tgt})**. Now attach your file here.")
                 if any(_is_valid_file_attachment(a) for a in (act.attachments or [])):
                     dialog_ctx = await self.dialogs.create_context(turn_context)
-                    saved_attachments = [
-                        a.serialize()
-                        for a in (act.attachments or [])
-                        if _is_valid_file_attachment(a)
-                    ]
-                    await dialog_ctx.begin_dialog(
-                        "TranslateDialog",
-                        {"attachments": saved_attachments}
-                    )
+                    saved_attachments = [a.serialize() for a in (act.attachments or []) if _is_valid_file_attachment(a)]
+                    await dialog_ctx.begin_dialog("TranslateDialog", {"attachments": saved_attachments})
                 return
 
             if (val.get("type") or "").lower() == "dismiss":
@@ -1028,15 +1021,11 @@ class SBCSBot(TeamsActivityHandler):
 
                 if dialog_ctx.active_dialog is not None:
                     await dialog_ctx.cancel_all_dialogs()
-                saved_attachments = [
-                    a.serialize()
-                    for a in atts
-                    if _is_valid_file_attachment(a)
-                ]
-                await dialog_ctx.begin_dialog(
-                    "TranslateDialog",
-                    {"attachments": saved_attachments}
-                )
+                # Preserve the original upload activity's attachment metadata across OAuth.
+                # OAuthPrompt resumes on a different activity, so step.context.activity
+                # after sign-in no longer contains the uploaded file.
+                saved_attachments = [a.serialize() for a in atts if _is_valid_file_attachment(a)]
+                await dialog_ctx.begin_dialog("TranslateDialog", {"attachments": saved_attachments})
                 await self.conversation_state.save_changes(turn_context)
                 await self.user_state.save_changes(turn_context)
                 return
@@ -1119,6 +1108,10 @@ class SBCSBot(TeamsActivityHandler):
     #     return await step.end_dialog()
 
     async def _translate_ask_lang_step(self, step: WaterfallStepContext):
+        # Keep attachment metadata in dialog state before OAuthPrompt starts.
+        # The OAuth completion activity replaces the original upload activity.
+        opts = step.options if isinstance(step.options, dict) else {}
+        step.values["attachments"] = opts.get("attachments") or []
         mem = await self._load_mem(step.context)
         acct = getattr(step.context.activity, "from_property", None)
         uid = (getattr(acct, "aad_object_id", None) or getattr(acct, "id", None) or getattr(acct, "name", None) or "unknown")
@@ -1257,8 +1250,16 @@ class SBCSBot(TeamsActivityHandler):
             await _safe_send(step.context, "Sign-in was cancelled. Click **Translate document** to try again.")
             return await step.end_dialog()
 
-        raw_atts = step.context.activity.attachments or []
-        valids = [a for a in raw_atts if _is_valid_file_attachment(a)]
+        # Use the attachment saved at dialog start, not the OAuth callback activity.
+        saved_atts = step.values.get("attachments") or []
+        valids = []
+        for raw_att in saved_atts:
+            try:
+                att = Attachment().deserialize(raw_att) if isinstance(raw_att, dict) else raw_att
+                if _is_valid_file_attachment(att):
+                    valids.append(att)
+            except Exception:
+                logger.exception("Could not restore saved Teams attachment")
         if not valids:
             await _safe_send(step.context, "I couldn't find a valid file attachment. Please attach a PDF/DOCX/PPTX/XLSX file and try again.")
             last = (await self._get_user_prefs(step.context)).get("last_target", "en")
